@@ -193,9 +193,37 @@ int head_update(const ObjectID *new_commit) {
 //   - head_update       : moves the branch pointer to your new commit
 //
 // Returns 0 on success, -1 on error.
-int commit_create(const char *message, ObjectID *commit_id_out) {
-    // TODO: Implement commit creation
-    // (See Lab Appendix for logical steps)
-    (void)message; (void)commit_id_out;
-    return -1;
+char* commit_create(Index *index, const char *message) {
+    // Build the tree snapshot from the staging area
+    char *tree_hash = tree_from_index(index);
+    if (!tree_hash) return NULL; 
+
+    char *parent_hash = head_read();
+    const char *author = pes_author(); // Uses PES_AUTHOR env variable
+    long timestamp = time(NULL);
+
+    // Build the commit payload string
+    char payload[4096];
+    int len = 0;
+    
+    len += snprintf(payload + len, sizeof(payload) - len, "tree %s\n", tree_hash);
+    if (parent_hash) {
+        len += snprintf(payload + len, sizeof(payload) - len, "parent %s\n", parent_hash);
+    }
+    len += snprintf(payload + len, sizeof(payload) - len, "author %s %ld\n", author, timestamp);
+    len += snprintf(payload + len, sizeof(payload) - len, "committer %s %ld\n\n", author, timestamp);
+    len += snprintf(payload + len, sizeof(payload) - len, "%s\n", message);
+
+    // Write the commit object to the object store
+    char *commit_hash = object_write("commit", payload, len);
+    
+    // Update the branch pointer to make it official
+    if (commit_hash) {
+        head_update(commit_hash);
+    }
+
+    free(tree_hash);
+    if (parent_hash) free(parent_hash);
+    
+    return commit_hash;
 }
