@@ -134,11 +134,24 @@ int index_status(const Index *index) {
 //   - hex_to_hash                      : converting the parsed string to ObjectID
 //
 // Returns 0 on success, -1 on error.
-int index_load(Index *index) {
-    // TODO: Implement index loading
-    // (See Lab Appendix for logical steps)
-    (void)index;
-    return -1;
+void index_load(Index *index) {
+    index->entries = NULL;
+    index->count = 0;
+    
+    FILE *f = fopen(".pes/index", "r");
+    if (!f) return; // Not an error; index just doesn't exist yet
+
+    char line[1024];
+    while (fgets(line, sizeof(line), f)) {
+        index->entries = realloc(index->entries, (index->count + 1) * sizeof(IndexEntry));
+        IndexEntry *entry = &index->entries[index->count];
+        
+        // Parse the exact text format: <mode> <hash> <mtime> <size> <path>
+        sscanf(line, "%s %s %ld %zu %s", 
+               entry->mode, entry->hash, &entry->mtime, &entry->size, entry->path);
+        index->count++;
+    }
+    fclose(f);
 }
 
 // Save the index to .pes/index atomically.
@@ -151,11 +164,31 @@ int index_load(Index *index) {
 //   - rename                           : atomically moving the temp file over the old index
 //
 // Returns 0 on success, -1 on error.
-int index_save(const Index *index) {
-    // TODO: Implement atomic index saving
-    // (See Lab Appendix for logical steps)
-    (void)index;
-    return -1;
+void index_save(Index *index) {
+    if (index->count > 0) {
+        qsort(index->entries, index->count, sizeof(IndexEntry), compare_index_entries);
+    }
+
+    char tmp_path[] = ".pes/index_tmp_XXXXXX";
+    int fd = mkstemp(tmp_path);
+    if (fd == -1) return;
+
+    FILE *f = fdopen(fd, "w");
+    for (int i = 0; i < index->count; i++) {
+        fprintf(f, "%s %s %ld %zu %s\n", 
+                index->entries[i].mode, 
+                index->entries[i].hash, 
+                index->entries[i].mtime, 
+                index->entries[i].size, 
+                index->entries[i].path);
+    }
+    
+    fflush(f);
+    fsync(fd); // Force OS to flush to physical disk before renaming
+    fclose(f); // Also closes the file descriptor
+
+    // Atomic replacement
+    rename(tmp_path, ".pes/index");
 }
 
 // Stage a file for the next commit.
@@ -168,8 +201,47 @@ int index_save(const Index *index) {
 //
 // Returns 0 on success, -1 on error.
 int index_add(Index *index, const char *path) {
-    // TODO: Implement file staging
-    // (See Lab Appendix for logical steps)
-    (void)index; (void)path;
-    return -1;
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        printf("fatal: pathspec '%s' did not match any files\n", path);
+        return -1;
+    }
+
+    // Read file contents
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    unsigned char *data = malloc(st.st_size);
+    if (fread(data, 1, st.st_size, f) != (size_t)st.st_size) {
+        free(data); fclose(f); return -1;
+    }
+    fclose(f);
+
+    // Hash and store blob in object store
+    char *hash = object_write("blob", data, st.st_size);
+    free(data);
+    if (!hash) return -1;
+
+    // Use provided index_find to check if it's already staged
+    int idx = index_find(index, path); 
+    if (idx == -1) {
+        idx = index->count;
+        index->entries = realloc(index->entries, (index->count + 1) * sizeof(IndexEntry));
+        index->count++;
+    }
+
+    // Populate the entry
+    IndexEntry *entry = &index->entries[idx];
+    strcpy(entry->path, path);
+    strcpy(entry->hash, hash);
+    entry->size = st.st_size;
+    entry->mtime = st.st_mtime;
+    
+    // Assign proper git modes
+    if (S_ISREG(st.st_mode)) {
+        if (st.st_mode & S_IXUSR) strcpy(entry->mode, "100755"); // Executable
+        else strcpy(entry->mode, "100644");                      // Regular
+    }
+
+    free(hash);
+    return 0;
 }
