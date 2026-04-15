@@ -129,9 +129,77 @@ int tree_serialize(const Tree *tree, void **data_out, size_t *len_out) {
 //   - object_write    : save that binary buffer to the store as OBJ_TREE
 //
 // Returns 0 on success, -1 on error.
-int tree_from_index(ObjectID *id_out) {
-    // TODO: Implement recursive tree building
-    // (See Lab Appendix for logical steps)
-    (void)id_out;
-    return -1;
+// Helper to convert 64-char hex string to 32-byte raw binary
+void hex_to_raw(const char *hex_str, unsigned char *raw_bytes) {
+    for (int i = 0; i < 32; i++) {
+        sscanf(hex_str + (2 * i), "%2hhx", &raw_bytes[i]);
+    }
+}
+
+// Recursive function to group index entries into tree hierarchies
+char* build_tree_recursive(IndexEntry *entries, int count, int path_offset) {
+    Tree *tree = malloc(sizeof(Tree));
+    tree->entries = NULL;
+    tree->count = 0;
+
+    int i = 0;
+    while (i < count) {
+        const char *rel_path = entries[i].path + path_offset;
+        char *slash = strchr(rel_path, '/');
+
+        tree->entries = realloc(tree->entries, (tree->count + 1) * sizeof(TreeEntry));
+        TreeEntry *te = &tree->entries[tree->count];
+
+        if (!slash) {
+            // Base case: Regular file
+            strcpy(te->mode, entries[i].mode);
+            strcpy(te->name, rel_path);
+            hex_to_raw(entries[i].hash, te->hash);
+            i++;
+            tree->count++;
+        } else {
+            // Recursive case: Subdirectory
+            int dir_len = slash - rel_path;
+            char dir_name[256];
+            strncpy(dir_name, rel_path, dir_len);
+            dir_name[dir_len] = '\0';
+
+            // Find all entries in this subdirectory
+            int j = i;
+            while (j < count) {
+                const char *next_rel = entries[j].path + path_offset;
+                if (strncmp(next_rel, dir_name, dir_len) != 0 || next_rel[dir_len] != '/') {
+                    break;
+                }
+                j++;
+            }
+
+            // Build the subtree
+            char *subtree_hash_hex = build_tree_recursive(&entries[i], j - i, path_offset + dir_len + 1);
+
+            strcpy(te->mode, "040000"); // Directory mode
+            strcpy(te->name, dir_name);
+            hex_to_raw(subtree_hash_hex, te->hash);
+            free(subtree_hash_hex);
+
+            i = j; // Skip past the grouped entries
+            tree->count++;
+        }
+    }
+
+    size_t tree_size;
+    void *tree_data = tree_serialize(tree, &tree_size);
+    char *tree_hash = object_write("tree", tree_data, tree_size);
+
+    free(tree_data);
+    free(tree->entries);
+    free(tree);
+
+    return tree_hash;
+}
+
+// Implement the TODO function
+char* tree_from_index(Index *index) {
+    if (!index || index->count == 0) return NULL; 
+    return build_tree_recursive(index->entries, index->count, 0);
 }
